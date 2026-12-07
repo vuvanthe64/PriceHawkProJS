@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PriceHawk - Multi-Site Price Checker
 // @namespace    http://tampermonkey.net/
-// @version      4.7
-// @description  BD Intelligence — v4.6: biểu đồ dashboard chọn 7/30/60 ngày (mặc định 30), thiếu data thì vẽ full những gì có. Kèm v4.5: khu đối thủ dạng lưới thẻ tổng quan (auto-fit, tự co, không scroll ngang), hover biểu đồ trượt mềm giữa các ngày. Kèm v4.4: tên sản phẩm thật từ HTML, hover xem giá ở biểu đồ nhỏ, nút ⛶ cạnh nút thu nhỏ. Kèm v4.3: biểu đồ hover crosshair + tooltip FPT/đáy TT, biểu đồ trải rộng. Kèm v4.2: sửa lỗi biểu đồ không mở lại được, bỏ dark mode, UI thu gọn có badge hạng, popup dashboard toàn màn hình. Kèm v4.0: phân tích vị thế, thống kê thị trường, cảnh báo giá, sắp xếp/lọc, xuất báo cáo (Copy BD + CSV), auto-refresh.
+// @version      4.8
+// @description  BD Intelligence — v4.8: nút Force quét nền (không treo), hiện đối thủ HẾT HÀNG / CHƯA CÓ GIÁ (xám, không tính vào giá rẻ nhất), nhãn giá cũ cho từng đối thủ và cho cả kết quả so sánh đã quá hạn (server tự làm mới). Kèm v4.6: biểu đồ dashboard chọn 7/30/60 ngày (mặc định 30), thiếu data thì vẽ full những gì có. Kèm v4.5: khu đối thủ dạng lưới thẻ tổng quan (auto-fit, tự co, không scroll ngang), hover biểu đồ trượt mềm giữa các ngày. Kèm v4.4: tên sản phẩm thật từ HTML, hover xem giá ở biểu đồ nhỏ, nút ⛶ cạnh nút thu nhỏ. Kèm v4.3: biểu đồ hover crosshair + tooltip FPT/đáy TT, biểu đồ trải rộng. Kèm v4.2: sửa lỗi biểu đồ không mở lại được, bỏ dark mode, UI thu gọn có badge hạng, popup dashboard toàn màn hình. Kèm v4.0: phân tích vị thế, thống kê thị trường, cảnh báo giá, sắp xếp/lọc, xuất báo cáo (Copy BD + CSV), auto-refresh.
 // @author       Vũ Văn Thế
 // @updateURL    https://price.the.id.vn/pricehawk.user.js
 // @downloadURL  https://price.the.id.vn/pricehawk.user.js
@@ -47,6 +47,7 @@
     const API_HISTORY     = `${SERVER_URL}/api/history`;
     const AUTH_URL        = `${SERVER_URL}/auth-check`;
     const API_FORCE_CHECK = `${SERVER_URL}/api/extension/force_check`;
+    const API_FORCE_STATUS = `${SERVER_URL}/api/extension/force_status`;
     const API_REPORT      = `${SERVER_URL}/api/report_issue`;
     const API_TREND       = `${SERVER_URL}/api/trend`;
 
@@ -177,8 +178,18 @@
                 price: Number(c.price) || 0,
                 price_display: c.price_display || "",
                 url: c.url || "",
+                stale: !!c.stale,
+                age_minutes: Number(c.age_minutes) || 0,
             }))
             .filter(c => c.price > 0);
+        // v4.8: đối thủ có trong dữ liệu nhưng không có giá (hết hàng / chưa có giá).
+        const unavailable = (Array.isArray(data.competitors) ? data.competitors : [])
+            .filter(c => !(Number(c.price) > 0) && c.status)
+            .map(c => ({
+                name: plainName(c.name), rawName: c.name || "", region: regionOf(c.name),
+                status: c.status, label: c.price_display || (c.status === "het_hang" ? "Hết hàng" : "Chưa có giá"),
+                url: c.url || "",
+            }));
 
         const prices = comps.map(c => c.price);
         const n = prices.length;
@@ -219,7 +230,7 @@
         const gapToMedian = (my > 0 && n) ? my - median : 0;
 
         return {
-            my, comps, n, min, max, avg, median,
+            my, comps, unavailable, n, min, max, avg, median,
             cheaper, pricier, equal, rank, totalPlayers,
             threat, posType, posLabel, gapToMin, gapToMinPct, gapToMedian,
         };
@@ -636,6 +647,11 @@
         .ph-row.here { background:#f8fafc; border-left:3px solid #94a3b8; }
         .ph-row.cr { border-left:3px solid #ef4444; }
         .ph-row.hr { border-left:3px solid #10b981; }
+        .ph-row.na { opacity:.6; border-left:3px solid #cbd5e1; }
+        .ph-row.na .ph-price.na { font-size:12px; color:#64748b; font-weight:600; }
+        .ph-diff.na { color:#94a3b8; }
+        .ph-stale { font-size:9px; font-weight:600; color:#b45309; text-align:right; }
+        .ph-stale-note { font-size:10px; color:#b45309; padding:2px 14px 6px; }
         .ph-row-l { display:flex; flex-direction:column; gap:3px; }
         .ph-row-name { font-size:13px; font-weight:700; color:#1e293b; display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
         .ph-badge { font-size:9px; font-weight:700; padding:2px 6px; border-radius:4px; letter-spacing:0.04em; text-transform:uppercase; }
@@ -1448,7 +1464,8 @@
         let lower=0, higher=0, equal=0;
         if (Array.isArray(data.competitors)) {
             data.competitors.forEach(comp=>{
-                const d=Number(data.my_price)-Number(comp.price||0);
+                if(!(Number(comp.price)>0)) return;   // v4.8: hết hàng / chưa có giá
+                const d=Number(data.my_price)-Number(comp.price);
                 if(d>0)lower++; else if(d<0)higher++; else equal++;
             });
         }
@@ -1532,6 +1549,15 @@
         }
         c.appendChild(mp);
 
+        // v4.8 (W3): kết quả so sánh đã quá hạn → báo tuổi; server đang tự làm mới nền.
+        if (!isHist && data.stale) {
+            const am = Number(data.age_minutes)||0;
+            const ageTxt = am>=1440 ? Math.round(am/1440)+' ngày' : am>=60 ? Math.round(am/60)+' giờ' : am+' phút';
+            const sn=document.createElement('div'); sn.className='ph-stale-note';
+            sn.textContent = `⏱ Dữ liệu so sánh cập nhật ${ageTxt} trước${data.refreshing?' — đang làm mới, mở lại sau ít phút':''}`;
+            c.appendChild(sn);
+        }
+
         // SUMMARY
         const sum=document.createElement('div'); sum.className='ph-summary';
         sum.innerHTML=(lower?`<div class="ph-stat"><div class="ph-dot c"></div><span class="ph-stat-n">${lower}</span><span class="ph-stat-l">rẻ hơn</span></div>`:'')
@@ -1591,7 +1617,7 @@
                         <div class="ph-diff ${dc}">${dt}</div>
                     </div>
                     <div class="ph-row-r">
-                        <div class="ph-price">${comp.price_display||humanize(comp.price)}</div>
+                        <div class="ph-price">${comp.price_display||humanize(comp.price)}${comp.stale?`<div class="ph-stale">giá cũ ${comp.age_minutes>=60?Math.round(comp.age_minutes/60)+'h':comp.age_minutes+'p'}</div>`:''}</div>
                         <div class="ph-row-actions">
                             ${!isCur&&comp.url?`<a class="ph-view-link" href="${comp.url}" target="_blank">Xem →</a>`:''}
                             ${comp.url?`<button class="ph-copy-link" data-url="${comp.url}" title="Copy link">⎘</button>`:''}
@@ -1608,8 +1634,27 @@
                     setTimeout(()=>{ this.textContent=orig; }, 1500);
                 };
             });
-        } else {
+        } else if (!(A.unavailable && A.unavailable.length)) {
             list.innerHTML=`<div class="ph-empty">📭 Chưa có dữ liệu đối thủ</div>`;
+        }
+        // v4.8: đối thủ hết hàng / chưa có giá — xám, cuối danh sách, không tính rẻ nhất.
+        if (!isHist && A.unavailable && A.unavailable.length) {
+            A.unavailable.forEach(comp=>{
+                const row=document.createElement('div');
+                row.className='ph-row na';
+                row.innerHTML=`
+                    <div class="ph-row-l">
+                        <div class="ph-row-name">${fmtName(comp.rawName)}</div>
+                        <div class="ph-diff na">Không tính vào so sánh</div>
+                    </div>
+                    <div class="ph-row-r">
+                        <div class="ph-price na">${comp.label}</div>
+                        <div class="ph-row-actions">
+                            ${comp.url?`<a class="ph-view-link" href="${comp.url}" target="_blank">Xem →</a>`:''}
+                        </div>
+                    </div>`;
+                list.appendChild(row);
+            });
         }
         c.appendChild(list);
 
@@ -1678,7 +1723,8 @@
         let lower=0,higher=0,equal=0;
         if(Array.isArray(data.competitors)){
             data.competitors.forEach(comp=>{
-                const d=Number(data.my_price)-Number(comp.price||0);
+                if(!(Number(comp.price)>0)) return;   // v4.8: hết hàng / chưa có giá
+                const d=Number(data.my_price)-Number(comp.price);
                 if(d>0)lower++;else if(d<0)higher++;else equal++;
             });
         }
@@ -1804,14 +1850,30 @@
     function handleForceCheck(btn) {
         if(!btn)return;
         btn.disabled=true; btn.textContent="⏳";
+        // v4.8: server quét NỀN (async=1) → hỏi kết quả mỗi 2s, tối đa ~2 phút.
+        const done=(d,r)=>{
+            if(d.status==='success'){btn.textContent="✓";btn.style.background="#16a34a";setTimeout(()=>{removeOverlay();checkPrice();},1200);}
+            else if(d.status==='rate_limited'||(r&&r.status===429)){alert(d.message||"Vui lòng đợi.");btn.textContent="⚡ Check";btn.disabled=false;}
+            else{alert("Lỗi: "+(d.message||"Unknown"));btn.textContent="❌";setTimeout(()=>{removeOverlay();checkPrice();},1200);}
+        };
+        const poll=(jobId,tries)=>{
+            if(tries<=0){alert("Đang quét lâu hơn dự kiến — mở lại trang sau ít phút.");btn.textContent="⚡ Check";btn.disabled=false;return;}
+            setTimeout(()=>GM_xmlhttpRequest({
+                method:"GET", url:buildUrl(API_FORCE_STATUS,{job_id:jobId,t:Date.now()}), timeout:15000,
+                onload(r){ const d=safeJson(r.responseText,null);
+                    if(!d){poll(jobId,tries-1);return;}
+                    if(d.status==='running'||d.status==='queued'){btn.textContent="⏳ "+Math.max(1,60-tries);poll(jobId,tries-1);}
+                    else done(d,r); },
+                onerror(){poll(jobId,tries-1);}, ontimeout(){poll(jobId,tries-1);}
+            }),2000);
+        };
         GM_xmlhttpRequest({
-            method:"GET", url:buildUrl(API_FORCE_CHECK,{url:window.location.href}), timeout:60000,
+            method:"GET", url:buildUrl(API_FORCE_CHECK,{url:window.location.href,async:1}), timeout:30000,
             onload(r){
                 const d=safeJson(r.responseText,null);
                 if(!d){btn.textContent="❌";btn.disabled=false;alert("Server lỗi.");return;}
-                if(d.status==='success'){btn.textContent="✓";btn.style.background="#16a34a";setTimeout(()=>{removeOverlay();checkPrice();},1200);}
-                else if(d.status==='rate_limited'||r.status===429){alert(d.message||"Vui lòng đợi.");btn.textContent="⚡ Check";btn.disabled=false;}
-                else{alert("Lỗi: "+(d.message||"Unknown"));btn.textContent="❌";setTimeout(()=>{removeOverlay();checkPrice();},1200);}
+                if((d.status==='queued'||d.status==='running')&&d.job_id){poll(d.job_id,60);return;}
+                done(d,r);
             },
             onerror(){alert("Lỗi kết nối!");btn.textContent="❌";btn.disabled=false;},
             ontimeout(){alert("Máy chủ phản hồi quá lâu, thử lại sau.");btn.textContent="⚡ Check";btn.disabled=false;}
